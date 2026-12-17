@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ..config import MEDIA_DIR, MUSIC_DIR, VOICES_DIR
+from ..config import AUDIO_SCRIPTS_DIR, MEDIA_DIR, MUSIC_DIR, VOICES_DIR
 
 
 def safe_filename(name: str) -> str:
@@ -110,6 +110,15 @@ def list_music() -> list[dict[str, Any]]:
     files = sorted((p for p in MUSIC_DIR.iterdir() if p.is_file() and p.suffix.lower() in exts), key=lambda p: p.stat().st_mtime, reverse=True)
     return [
         {"filename": f.name, "url": f"/music/{f.name}", "size_mb": round(f.stat().st_size / (1024 * 1024), 2)}
+        for f in files
+    ]
+
+
+def list_audio_scripts() -> list[dict[str, Any]]:
+    exts = {".wav", ".mp3", ".flac", ".m4a", ".ogg"}
+    files = sorted((p for p in AUDIO_SCRIPTS_DIR.iterdir() if p.is_file() and p.suffix.lower() in exts), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [
+        {"filename": f.name, "url": f"/audio-scripts/{f.name}", "size_kb": round(f.stat().st_size / 1024, 1)}
         for f in files
     ]
 

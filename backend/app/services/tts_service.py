@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from ..config import CACHE_DIR, VOICES_DIR
+from ..config import AUDIO_SCRIPTS_DIR, CACHE_DIR, VOICES_DIR
 from .text_pipeline import estimate_speech_seconds
 
 
@@ -208,3 +208,43 @@ def cleanup_audio_cache(max_files: int = 250) -> int:
         except OSError:
             pass
     return removed
+
+
+async def prepare_script_audio(filename: str, settings: dict[str, Any], use_cache: bool = True) -> dict[str, Any]:
+    """Normalize a real recorded human audio script file (.wav/.mp3) to 24kHz mono WAV with fade & LUFS."""
+    src = AUDIO_SCRIPTS_DIR / Path(filename).name
+    if not src.is_file():
+        raise FileNotFoundError(f"Không tìm thấy file audio kịch bản: {filename}")
+    fade_ms = int(settings.get("audio_fade_ms") or 12)
+    norm_on = bool(settings.get("audio_normalize_enabled", True))
+    lufs = float(settings.get("audio_normalize_lufs") or -14.0)
+    st = src.stat()
+    key = hashlib.sha256(f"real|{src.name}|{st.st_size}|{st.st_mtime_ns}|{fade_ms}|{norm_on}|{lufs}".encode()).hexdigest()[:20]
+    out_name = f"real_{key}.wav"
+    out_path = CACHE_DIR / out_name
+    if use_cache and out_path.exists() and out_path.stat().st_size > 100:
+        dur = _wav_duration(out_path)
+        if dur > 0:
+            return {
+                "audio_path": out_path,
+                "filename": out_name,
+                "url": f"/audio-cache/{out_name}",
+                "duration_sec": round(dur, 2),
+                "latency_ms": 1.0,
+                "cached": True,
+                "engine": "human_audio",
+                "rtf": 0.0,
+            }
+    t0 = time.perf_counter()
+    dur = await _postprocess_audio(src, out_path, fade_ms, norm_on, lufs)
+    ms = round((time.perf_counter() - t0) * 1000, 1)
+    return {
+        "audio_path": out_path,
+        "filename": out_name,
+        "url": f"/audio-cache/{out_name}",
+        "duration_sec": round(dur, 2),
+        "latency_ms": ms,
+        "cached": False,
+        "engine": "human_audio",
+        "rtf": round((ms / 1000.0) / max(0.2, dur), 3),
+    }

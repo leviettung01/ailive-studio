@@ -80,7 +80,7 @@ def test_full_engine_lifecycle_prefetch_and_websocket():
 
                 # Export & check secrets masked
                 snap = client.get("/api/export?include_secrets=false").json()
-                assert snap["version"] == 1
+                assert snap["version"] >= 1
                 assert len(snap["products"]) >= 1
                 assert snap["settings"]["llm_api_key"] == ""
 

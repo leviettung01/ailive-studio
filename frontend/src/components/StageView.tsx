@@ -94,7 +94,7 @@ export function StageView({
 
   // WebRTC handshake for LiveTalking mode (only standalone or if user wants preview)
   useEffect(() => {
-    if (avatarMode !== 'livetalking') {
+    if (!isStandalone || avatarMode !== 'livetalking') {
       if (pcRef.current) {
         pcRef.current.close()
         pcRef.current = null
@@ -105,11 +105,18 @@ export function StageView({
     let cancelled = false
     let retryTimer: number | null = null
 
+    let heartbeat: number | undefined
     const connectRtc = async () => {
+      window.clearInterval(heartbeat)
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      retryTimer = null
       if (cancelled) return
       setRtcStatus('connecting')
       try {
-        if (pcRef.current) pcRef.current.close()
+        if (pcRef.current) {
+          pcRef.current.onconnectionstatechange = null
+          pcRef.current.close()
+        }
         const pc = new RTCPeerConnection({ iceServers: [] })
         pcRef.current = pc
         pc.addTransceiver('video', { direction: 'recvonly' })
@@ -120,12 +127,28 @@ export function StageView({
             rtcVideoRef.current.play().catch(() => setNeedUnlock(true))
           }
         }
+        let sid: number | undefined
+        const retry = () => {
+          if (cancelled || pcRef.current !== pc || retryTimer !== null) return
+          window.clearInterval(heartbeat)
+          setRtcStatus('error')
+          retryTimer = window.setTimeout(connectRtc, 3000)
+        }
+        const renew = async () => {
+          if (cancelled || pcRef.current !== pc || sid === undefined || pc.connectionState !== 'connected') return
+          try {
+            await api.post('/api/livetalking/session', { sessionid: sid })
+            if (!cancelled && pcRef.current === pc) setRtcStatus('connected')
+          } catch { retry() }
+        }
         pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') setRtcStatus('connected')
-          if (['failed', 'disconnected', 'closed'].includes(pc.connectionState) && !cancelled) {
-            setRtcStatus('error')
-            retryTimer = window.setTimeout(connectRtc, 3000)
-          }
+          if (pc.connectionState === 'connected') {
+            if (retryTimer !== null) window.clearTimeout(retryTimer)
+            retryTimer = null
+            window.clearInterval(heartbeat)
+            void renew()
+            heartbeat = window.setInterval(renew, 2500)
+          } else if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) retry()
         }
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
@@ -144,12 +167,12 @@ export function StageView({
           '/api/livetalking/offer',
           { sdp: pc.localDescription?.sdp || offer.sdp, type: offer.type }
         )
-        if (cancelled) return
+        if (cancelled || pcRef.current !== pc) return
+        if (ans.sessionid == null) throw new Error('Thiếu session')
+        sid = Number(ans.sessionid)
         await pc.setRemoteDescription({ sdp: ans.sdp, type: ans.type })
-        if (typeof ans.sessionid === 'number') {
-          await api.post('/api/livetalking/session', { sessionid: ans.sessionid }).catch(() => {})
-        }
-        setRtcStatus('connected')
+        if (!cancelled && pc.connectionState !== 'connected' && retryTimer === null)
+          retryTimer = window.setTimeout(connectRtc, 12000)
       } catch {
         if (!cancelled) {
           setRtcStatus('error')
@@ -161,13 +184,14 @@ export function StageView({
     connectRtc()
     return () => {
       cancelled = true
+      window.clearInterval(heartbeat)
       if (retryTimer) window.clearTimeout(retryTimer)
       if (pcRef.current) {
         pcRef.current.close()
         pcRef.current = null
       }
     }
-  }, [avatarMode, engineState?.connections.livetalking.url])
+  }, [avatarMode, isStandalone, engineState?.connections.livetalking.url])
 
   // Browser demo audio playback
   useEffect(() => {
@@ -302,10 +326,10 @@ export function StageView({
           <div className="rounded-2xl border border-white/15 bg-slate-950/90 px-5 py-4 text-center">
             <Wifi className="w-7 h-7 mx-auto text-amber-400 animate-pulse" />
             <p className="mt-2 text-xs font-semibold text-white">
-              {rtcStatus === 'connecting' ? 'Đang kết nối LiveTalking WebRTC...' : 'Chờ LiveTalking phản hồi...'}
+              {!isStandalone ? (engineState?.stage_ready ? 'WebRTC đã kết nối tại /stage' : 'Chờ OBS mở /stage') : rtcStatus === 'connecting' ? 'Đang kết nối LiveTalking WebRTC...' : 'Chờ LiveTalking phản hồi...'}
             </p>
             <p className="mt-0.5 text-[10px] text-slate-400 font-mono">
-              {engineState?.connections.livetalking.url}
+              {isStandalone ? engineState?.connections.livetalking.url : 'Xem hình và kiểm tra tiếng trong OBS'}
             </p>
           </div>
         </div>
@@ -442,7 +466,7 @@ export function StageView({
       )}
 
       {/* Preview mute button */}
-      {!isStandalone && onToggleMute && (
+      {!isStandalone && avatarMode === 'browser_demo' && onToggleMute && (
         <button
           onClick={onToggleMute}
           title={muted ? 'Bật tiếng preview' : 'Tắt tiếng preview (tránh vọng khi mở OBS)'}

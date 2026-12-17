@@ -46,6 +46,7 @@ export interface ScriptBlock {
   category: string
   title: string
   content: string
+  audio_file?: string
   sort_order: number
   enabled: number
   angle: string
@@ -89,10 +90,11 @@ export interface QueueItem {
   id: string
   priority: number
   seq: number
-  source: 'script' | 'faq' | 'llm' | 'manual' | 'join' | 'gift' | 'fallback'
+  source: 'script' | 'human_audio' | 'announce' | 'faq' | 'llm' | 'manual' | 'join' | 'gift' | 'fallback' | 'guard'
   display_text: string
   tts_text: string
   label: string
+  prebuilt_audio_file?: string
   reply_to_nickname: string
   reply_to_comment: string
   comment_ts: number
@@ -113,7 +115,9 @@ export interface CommentEntry {
   raw_nickname: string
   nickname: string
   comment: string
-  tier: 'T1' | 'T2' | 'T3' | 'JOIN' | 'GIFT'
+  tier: 'T1' | 'T2' | 'T3' | 'GUARD' | 'JOIN' | 'GIFT'
+  guard_category?: string
+  flag_cskh?: boolean
   reason: string
   priority: number
   faq_score?: number
@@ -124,6 +128,9 @@ export interface CommentEntry {
 export interface EngineStats {
   comments_total: number
   comments_t1_filtered: number
+  comments_guard?: number
+  comments_off_topic?: number
+  comments_complaint?: number
   comments_t2_faq: number
   comments_t3_llm: number
   joins_greeted: number
@@ -156,6 +163,18 @@ export interface EngineState {
   active_item: QueueItem | null
   queue: QueueItem[]
   queue_total: number
+  ready_sec: number
+  stage_ready: boolean
+  playback_error: string
+  pending_moderation_count?: number
+  comments_muted?: boolean
+  moderation_mode?: boolean
+  scope_mode?: string
+  budget_ok?: boolean
+  budget_note?: string
+  current_audiotype?: number
+  lt_recording?: boolean
+  preflight?: PreflightCheck[]
   batch_pending: number
   paraphrase_inflight: boolean
   pinned_product: Product | null
@@ -223,6 +242,55 @@ export interface MediaMusic {
   filename: string
   url: string
   size_mb: number
+}
+
+export interface MediaAudioScript {
+  filename: string
+  url: string
+  size_kb: number
+}
+
+export interface Persona {
+  id: number
+  name: string
+  host_name: string
+  style: string
+  is_active: number
+}
+
+export interface Announcement {
+  id: number
+  title: string
+  content: string
+  interval_min: number
+  priority: number
+  enabled: number
+  last_fired_at: number
+}
+
+export interface KbDoc {
+  id: number
+  title: string
+  filename: string
+  content: string
+  chunk_count: number
+  enabled: number
+}
+
+export interface BlockedUser {
+  id: number
+  nickname: string
+  norm_key: string
+  reason: string
+  created_at: number
+}
+
+export interface PreflightCheck {
+  key: string
+  label: string
+  ok: boolean
+  level: 'ok' | 'warn' | 'error'
+  hint: string
 }
 
 export interface LogEntry {

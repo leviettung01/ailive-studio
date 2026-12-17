@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Pin, Plus, Save, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { Loader2, Mic, Pin, Plus, Save, Sparkles, Trash2, Upload, Wand2 } from 'lucide-react'
 import { api } from '../lib/api'
-import type { AppSettings, Product, ScriptBlock } from '../lib/types'
+import type { AppSettings, MediaAudioScript, Product, ScriptBlock } from '../lib/types'
 
 interface Props {
   products: Product[]
@@ -48,6 +48,31 @@ export function ProductsPage({ products, settings, onRefreshProducts, onNotify, 
   const [replaceExisting, setReplaceExisting] = useState(true)
   const [newBlockText, setNewBlockText] = useState('')
   const [newBlockCat, setNewBlockCat] = useState('Giới thiệu')
+  const [audioScripts, setAudioScripts] = useState<MediaAudioScript[]>([])
+
+  const loadAudioScripts = async () => {
+    try {
+      const m = await api.get<{ audio_scripts: MediaAudioScript[] }>('/api/media')
+      setAudioScripts(m.audio_scripts || [])
+    } catch {
+      /* ignore */
+    }
+  }
+
+  useEffect(() => {
+    loadAudioScripts()
+  }, [])
+
+  const uploadAudioScript = async (file?: File | null) => {
+    if (!file) return
+    try {
+      const res = await api.upload<{ filename: string }>('/api/media/upload?kind=audio_script', file)
+      await loadAudioScripts()
+      onNotify('success', `Đã tải file thu âm: ${res.filename}. Chọn gắn vào từng đoạn kịch bản bên dưới.`)
+    } catch (e: any) {
+      onNotify('error', e.message)
+    }
+  }
 
   useEffect(() => {
     if (!selectedId && products.length > 0) setSelectedId(products[0].id)
@@ -199,6 +224,31 @@ export function ProductsPage({ products, settings, onRefreshProducts, onNotify, 
               </div>
             </div>
           ))}
+        </div>
+        <div className="border-t border-studio-border p-2.5 text-[11px] space-y-1.5 bg-studio-bg/40">
+          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(settings.auto_rotate_products)}
+              onChange={(e) => onUpdateSettings({ auto_rotate_products: e.target.checked })}
+              className="accent-indigo-500"
+            />
+            Tự xoay vòng sản phẩm ghim
+          </label>
+          {settings.auto_rotate_products && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400">Mỗi</span>
+              <input
+                type="number"
+                min={1}
+                max={120}
+                value={settings.auto_rotate_min ?? 15}
+                onChange={(e) => onUpdateSettings({ auto_rotate_min: Number(e.target.value) })}
+                className="w-16 rounded-lg bg-studio-card border border-studio-border px-2 py-1 text-white text-center"
+              />
+              <span className="text-slate-400">phút đổi mã tiếp</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -408,6 +458,10 @@ export function ProductsPage({ products, settings, onRefreshProducts, onNotify, 
               Thay thế cũ
             </label>
             <div className="flex-1" />
+            <label className="cursor-pointer inline-flex items-center gap-1 rounded-lg bg-studio-elevated hover:bg-slate-700 border border-studio-border px-2.5 py-1.5 font-semibold text-amber-200" title="Tải file giọng thu âm thật (.wav/.mp3) để gắn xen kẽ vào kịch bản">
+              <Upload className="w-3.5 h-3.5" /> Tải thu âm thật
+              <input type="file" accept="audio/*" className="hidden" onChange={(e) => uploadAudioScript(e.target.files?.[0])} />
+            </label>
             <button
               onClick={() => handleGenerate(true)}
               disabled={generating}
@@ -446,6 +500,21 @@ export function ProductsPage({ products, settings, onRefreshProducts, onNotify, 
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
+                    <div className="inline-flex items-center gap-1" title="Phát bằng TTS hay file thu âm người thật">
+                      <Mic className={`w-3 h-3 ${b.audio_file ? 'text-amber-300' : 'text-slate-500'}`} />
+                      <select
+                        value={b.audio_file || ''}
+                        onChange={(e) => handleUpdateBlock(b.id, { audio_file: e.target.value })}
+                        className="max-w-[140px] rounded-md bg-studio-bg border border-studio-border px-1.5 py-0.5 text-[10px] text-slate-200"
+                      >
+                        <option value="">Đọc bằng TTS</option>
+                        {audioScripts.map((a) => (
+                          <option key={a.filename} value={a.filename}>
+                            {a.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <input
                       type="checkbox"
                       checked={Boolean(b.enabled)}

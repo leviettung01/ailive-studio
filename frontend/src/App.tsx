@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Plug,
   BookOpen,
   Coins,
   ExternalLink,
@@ -17,13 +18,17 @@ import {
 } from 'lucide-react'
 import { api, formatUptime, getWsUrl } from './lib/api'
 import type {
+  Announcement,
   AppSettings,
   BannedWordRule,
+  BlockedUser,
   CommentEntry,
   EngineState,
   FaqItem,
+  KbDoc,
   LlmPreset,
   LogEntry,
+  Persona,
   Product,
   PronunciationRule,
   QueueItem,
@@ -39,15 +44,18 @@ import { MediaVoicePage } from './pages/MediaVoicePage'
 import { ObsTiktokPage } from './pages/ObsTiktokPage'
 import { SettingsPage } from './pages/SettingsPage'
 
-type TabKey = 'live' | 'products' | 'faq' | 'speech' | 'media' | 'obs' | 'settings'
+import { McpPage } from './pages/McpPage'
+
+type TabKey = 'mcp' | 'live' | 'products' | 'faq' | 'speech' | 'media' | 'obs' | 'settings'
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: any }[] = [
   { key: 'live', label: 'Phòng Live', icon: Radio },
-  { key: 'products', label: 'Sản phẩm & KB', icon: Package },
-  { key: 'faq', label: 'FAQ & Token', icon: Coins },
-  { key: 'speech', label: 'Từ điển & Luật', icon: BookOpen },
+  { key: 'products', label: 'Sản phẩm và kịch bản', icon: Package },
+  { key: 'faq', label: 'Hỏi đáp và chi phí', icon: Coins },
+  { key: 'speech', label: 'Quy tắc lời nói', icon: BookOpen },
   { key: 'media', label: 'Avatar & Giọng', icon: Film },
   { key: 'obs', label: 'OBS & TikTok', icon: Tv },
+  { key: 'mcp', label: 'Kết nối MCP', icon: Plug },
   { key: 'settings', label: 'Cài đặt', icon: Settings },
 ]
 
@@ -64,6 +72,10 @@ export default function App() {
   const [faqs, setFaqs] = useState<FaqItem[]>([])
   const [pronunciations, setPronunciations] = useState<PronunciationRule[]>([])
   const [bannedWords, setBannedWords] = useState<BannedWordRule[]>([])
+  const [personas, setPersonas] = useState<Persona[]>([])
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
+  const [kbDocs, setKbDocs] = useState<KbDoc[]>([])
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([])
   const [comments, setComments] = useState<CommentEntry[]>([])
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [system, setSystem] = useState<SystemHealth | null>(null)
@@ -89,6 +101,10 @@ export default function App() {
       setFaqs(data.faqs || [])
       setPronunciations(data.pronunciations || [])
       setBannedWords(data.banned_words || [])
+      setPersonas(data.personas || [])
+      setAnnouncements(data.announcements || [])
+      setKbDocs(data.kb_docs || [])
+      setBlockedUsers(data.blocked_users || [])
       setComments(data.comments || [])
       setLogs(data.logs || [])
       setSystem(data.system || null)
@@ -189,14 +205,29 @@ export default function App() {
   }
 
   const refreshProducts = async () => setProducts(await api.get<Product[]>('/api/products'))
-  const refreshFaqs = async () => setFaqs(await api.get<FaqItem[]>('/api/faqs'))
+  const refreshKnowledge = async () => {
+    const [f, k, a] = await Promise.all([
+      api.get<FaqItem[]>('/api/faqs'),
+      api.get<KbDoc[]>('/api/kb'),
+      api.get<Announcement[]>('/api/announcements'),
+    ])
+    setFaqs(f)
+    setKbDocs(k)
+    setAnnouncements(a)
+  }
   const refreshSpeech = async () => {
-    const [p, b] = await Promise.all([
+    const [p, b, per, blk, s] = await Promise.all([
       api.get<PronunciationRule[]>('/api/pronunciations'),
       api.get<BannedWordRule[]>('/api/banned-words'),
+      api.get<Persona[]>('/api/personas'),
+      api.get<BlockedUser[]>('/api/blocked-users'),
+      api.get<AppSettings>('/api/settings'),
     ])
     setPronunciations(p)
     setBannedWords(b)
+    setPersonas(per)
+    setBlockedUsers(blk)
+    setSettings(s)
   }
 
   // Standalone full-bleed OBS Browser Source route
@@ -237,35 +268,13 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-sm font-extrabold tracking-tight text-white leading-none">AILive Studio</h1>
-              <p className="text-[10px] text-slate-400 mt-0.5 leading-none">TikTok AI Livestream Control</p>
+              <p className="text-[10px] text-slate-400 mt-0.5 leading-none">Điều khiển phiên bán hàng</p>
             </div>
           </div>
 
-          <div className="hidden md:flex items-center gap-1.5 ml-3 pl-3 border-l border-studio-border text-[11px]">
-            <StatusPill
-              label={conn.livetalking.mode === 'livetalking' ? 'LiveTalking' : 'Demo Stage'}
-              ok={conn.livetalking.mode === 'browser_demo' || conn.livetalking.connected}
-              warn={conn.livetalking.mode === 'browser_demo'}
-            />
-            <StatusPill label={`TTS: ${conn.tts_engine}`} ok />
-            <StatusPill label="OBS" ok={conn.obs.connected} />
-            <StatusPill label="TikTok" ok={conn.tiktok.connected} />
-            <StatusPill label={conn.llm_has_key ? conn.llm_provider : 'LLM offline'} ok={conn.llm_has_key} warn={!conn.llm_has_key} />
-          </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {system && (
-            <div className="hidden lg:flex items-center gap-2 rounded-xl bg-studio-card border border-studio-border px-2.5 py-1 text-[10px] font-mono text-slate-300">
-              <span>RAM {system.ram_used_gb}/{system.ram_total_gb}G</span>
-              {system.gpu && (
-                <span className="text-emerald-300">
-                  VRAM {(system.gpu.vram_used_mb / 1024).toFixed(1)}G
-                </span>
-              )}
-            </div>
-          )}
-
           <a
             href="/stage"
             target="_blank"
@@ -281,7 +290,7 @@ export default function App() {
             {(isRunning || isPaused) && (
               <div className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold ${isRunning ? 'bg-rose-600/20 text-rose-300 border border-rose-500/40 animate-pulseGlow' : 'bg-amber-500/20 text-amber-200 border border-amber-500/40'}`}>
                 <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-rose-500 animate-pulse' : 'bg-amber-400'}`} />
-                {isRunning ? 'ON AIR' : 'PAUSED'} {formatUptime(uptime)}
+                {isRunning ? 'MC đang chạy' : 'Tạm dừng'} {formatUptime(uptime)}
               </div>
             )}
             {!isRunning ? (
@@ -289,7 +298,7 @@ export default function App() {
                 onClick={() => api.post('/api/engine/start').catch((e) => notify('error', e.message))}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/20 transition"
               >
-                <Play className="w-3.5 h-3.5 fill-current" /> {isPaused ? 'Tiếp tục' : 'Bắt đầu Live'}
+                <Play className="w-3.5 h-3.5 fill-current" /> {isPaused ? 'Tiếp tục' : 'Chạy MC'}
               </button>
             ) : (
               <button
@@ -314,7 +323,7 @@ export default function App() {
       {/* Main Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Sidebar */}
-        <aside className="w-16 md:w-52 shrink-0 flex flex-col justify-between bg-studio-panel border-r border-studio-border p-2">
+        <aside className="w-16 md:w-52 overflow-y-auto shrink-0 flex flex-col justify-between bg-studio-panel border-r border-studio-border p-2">
           <nav className="space-y-1">
             {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
               const active = tab === key
@@ -334,6 +343,31 @@ export default function App() {
               )
             })}
           </nav>
+          <details className="hidden md:block mt-auto mb-3 text-xs text-slate-300">
+            <summary className="cursor-pointer px-3 py-2">Trạng thái hệ thống</summary>
+          <div className="flex flex-wrap gap-2 p-2 text-[11px]">
+            <StatusPill
+              label={conn.livetalking.mode === 'livetalking' ? 'LiveTalking' : 'Demo Stage'}
+              ok={conn.livetalking.mode === 'browser_demo' || engineState.stage_ready}
+              warn={conn.livetalking.mode === 'browser_demo'}
+            />
+            <StatusPill label={`TTS: ${conn.tts_engine}`} ok={conn.tts_engine !== "mock" && !engineState.queue.some(q => q.tts_status === "failed")} warn={conn.tts_engine === "mock"} />
+            <StatusPill label="OBS" ok={conn.obs.connected} />
+            <StatusPill label="TikTok" ok={conn.tiktok.connected} />
+            <StatusPill label={conn.llm_has_key ? conn.llm_provider : 'LLM offline'} ok={conn.llm_has_key} warn={!conn.llm_has_key} />
+          </div>
+          {system && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-studio-card border border-studio-border px-2.5 py-1 text-[10px] font-mono text-slate-300">
+              <span>RAM {system.ram_used_gb}/{system.ram_total_gb}G</span>
+              {system.gpu && (
+                <span className="text-emerald-300">
+                  VRAM {(system.gpu.vram_used_mb / 1024).toFixed(1)}G
+                </span>
+              )}
+            </div>
+          )}
+
+          </details>
 
           <div className="rounded-xl bg-studio-card border border-studio-border p-2.5 text-[10px] text-slate-400 hidden md:block space-y-1">
             <div className="flex items-center gap-1.5 font-semibold">
@@ -350,7 +384,7 @@ export default function App() {
               )}
             </div>
             <p className="text-slate-500">
-              {engineState.avatar_mode === 'livetalking' ? 'GPU Lip-sync Ready' : 'Coding/Demo Mode'}
+              {engineState.avatar_mode === 'livetalking' ? (engineState.stage_ready ? 'Đã nối đầu ra' : 'Chờ đầu ra') : 'Chế độ thử nghiệm'}
             </p>
           </div>
         </aside>
@@ -360,12 +394,16 @@ export default function App() {
           {tab === 'live' && (
             <LiveRoomPage
               engineState={engineState}
+              settings={settings}
               products={products}
+              personas={personas}
               comments={comments}
               lastChunk={lastChunk}
               stopAudioSeq={stopAudioSeq}
               onNotify={notify}
+              onUpdateSettings={updateSettings}
               onRefreshProducts={refreshProducts}
+              onRefreshGovernance={refreshSpeech}
             />
           )}
           {tab === 'products' && (
@@ -378,12 +416,23 @@ export default function App() {
             />
           )}
           {tab === 'faq' && (
-            <FaqTokenPage stats={engineState.stats} faqs={faqs} onRefreshFaqs={refreshFaqs} onNotify={notify} />
+            <FaqTokenPage
+              stats={engineState.stats}
+              faqs={faqs}
+              kbDocs={kbDocs}
+              announcements={announcements}
+              budgetOk={engineState.budget_ok}
+              budgetNote={engineState.budget_note}
+              onRefresh={refreshKnowledge}
+              onNotify={notify}
+            />
           )}
           {tab === 'speech' && (
             <SpeechGuardPage
               pronunciations={pronunciations}
               bannedWords={bannedWords}
+              personas={personas}
+              blockedUsers={blockedUsers}
               settings={settings}
               onRefresh={refreshSpeech}
               onUpdateSettings={updateSettings}
@@ -401,6 +450,7 @@ export default function App() {
               onNotify={notify}
             />
           )}
+          <div className={tab === 'mcp' ? 'h-full overflow-y-auto' : 'hidden'}><McpPage /></div>
           {tab === 'settings' && (
             <SettingsPage
               settings={settings}

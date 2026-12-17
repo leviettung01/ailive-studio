@@ -35,6 +35,7 @@ export function SettingsPage({ settings, llmPresets, system, logs, onUpdateSetti
     shop_name: settings.shop_name || '',
     host_persona: settings.host_persona || '',
     livetalking_url: settings.livetalking_url || '',
+    livetalking_api_key: settings.livetalking_api_key || '',
   })
 
   useEffect(() => {
@@ -46,6 +47,7 @@ export function SettingsPage({ settings, llmPresets, system, logs, onUpdateSetti
       shop_name: settings.shop_name || '',
       host_persona: settings.host_persona || '',
       livetalking_url: settings.livetalking_url || '',
+      livetalking_api_key: settings.livetalking_api_key || '',
     })
   }, [
     settings.llm_api_key,
@@ -55,6 +57,7 @@ export function SettingsPage({ settings, llmPresets, system, logs, onUpdateSetti
     settings.shop_name,
     settings.host_persona,
     settings.livetalking_url,
+    settings.livetalking_api_key,
   ])
 
   const commitField = (key: string) => {
@@ -213,8 +216,12 @@ export function SettingsPage({ settings, llmPresets, system, logs, onUpdateSetti
               </select>
             </div>
             <div className="col-span-2">
-              <label className="text-[11px] text-slate-400 block mb-1">LiveTalking URL</label>
+              <label className="text-[11px] text-slate-400 block mb-1">LiveTalking URL (Local hoặc Cloud)</label>
               <input value={draft.livetalking_url} onChange={(e) => setDraft({ ...draft, livetalking_url: e.target.value })} onBlur={() => commitField('livetalking_url')} className="w-full rounded-xl bg-studio-card border border-studio-border px-3 py-2 text-white font-mono" />
+            </div>
+            <div className="col-span-2">
+              <label className="text-[11px] text-slate-400 block mb-1">LiveTalking API Token (tùy chọn — cho server Cloud)</label>
+              <input type="password" value={draft.livetalking_api_key} onChange={(e) => setDraft({ ...draft, livetalking_api_key: e.target.value })} onBlur={() => commitField('livetalking_api_key')} placeholder="Để trống nếu chạy local" className="w-full rounded-xl bg-studio-card border border-studio-border px-3 py-2 text-white font-mono" />
             </div>
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">Model lip-sync</label>

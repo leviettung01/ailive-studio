@@ -27,6 +27,7 @@ class ScriptBlockIn(BaseModel):
     category: str = "Giới thiệu"
     title: str = ""
     content: str
+    audio_file: str = ""
     sort_order: int = 0
     enabled: int = 1
     angle: str = "tổng quan"
@@ -180,3 +181,47 @@ class CountdownAction(BaseModel):
 
 class ImportSnapshotRequest(BaseModel):
     snapshot: dict[str, Any]
+
+
+class PersonaIn(BaseModel):
+    name: str
+    host_name: str
+    style: str
+    is_active: int = 0
+
+
+class AnnouncementIn(BaseModel):
+    title: str
+    content: str
+    interval_min: int = Field(default=10, ge=1, le=240)
+    priority: int = 2
+    enabled: int = 1
+
+
+class KbDocIn(BaseModel):
+    title: str
+    content: str
+    enabled: int = 1
+
+
+class KbSearchRequest(BaseModel):
+    query: str
+    top_k: int = Field(default=3, ge=1, le=10)
+
+
+class BlockedUserIn(BaseModel):
+    nickname: str
+    reason: str = ""
+
+
+class ModerateCommentRequest(BaseModel):
+    action: Literal["approve", "reject"]
+
+
+class LiveTalkingActionRequest(BaseModel):
+    audiotype: int
+    reinit: bool = False
+
+
+class LiveTalkingRecordRequest(BaseModel):
+    start: bool

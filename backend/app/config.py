@@ -14,12 +14,13 @@ DATA_DIR = ROOT_DIR / "data"
 MEDIA_DIR = DATA_DIR / "media"
 VOICES_DIR = DATA_DIR / "voices"
 MUSIC_DIR = DATA_DIR / "music"
+AUDIO_SCRIPTS_DIR = DATA_DIR / "audio_scripts"
 CACHE_DIR = DATA_DIR / "cache"
 LOGS_DIR = DATA_DIR / "logs"
 DB_PATH = DATA_DIR / "ailive.db"
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 
-for _d in (DATA_DIR, MEDIA_DIR, VOICES_DIR, MUSIC_DIR, CACHE_DIR, LOGS_DIR):
+for _d in (DATA_DIR, MEDIA_DIR, VOICES_DIR, MUSIC_DIR, AUDIO_SCRIPTS_DIR, CACHE_DIR, LOGS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 VND_PER_USD = 25_500
@@ -91,9 +92,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "host_persona": "Thân thiện, nhiệt tình, nói chuyện tự nhiên như người live thật, xưng em gọi anh chị/cả nhà, câu ngắn gọn dễ nghe, không lặp từ.",
     "avatar_mode": os.getenv("AVATAR_MODE", "browser_demo"),  # browser_demo | livetalking
     "livetalking_url": os.getenv("LIVETALKING_URL", "http://127.0.0.1:8010"),
+    "livetalking_api_key": "",
     "livetalking_model": "ultralight",  # ultralight | musetalk | wav2lip
     "livetalking_avatar_id": "host_main",
     "livetalking_drive_mode": "humanaudio",  # humanaudio | human_echo
+    "livetalking_actions": [
+        {"audiotype": 0, "label": "Nói mặc định"},
+        {"audiotype": 1, "label": "Nghỉ / Idle"},
+        {"audiotype": 2, "label": "Cầm sản phẩm"},
+        {"audiotype": 3, "label": "Hành động phụ"},
+    ],
     "tts_engine": os.getenv("TTS_ENGINE", "edge_tts"),  # edge_tts | vieneu_http | openai_compat | mock
     "tts_url": os.getenv("TTS_URL", "http://127.0.0.1:8020"),
     "tts_api_key": "",
@@ -119,6 +127,36 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "greet_cooldown_sec": 30,
     "thank_gifts": True,
     "auto_paraphrase": True,
+    # --- Scope Guard, Anti-Troll & Real-World Live Ops ---
+    "scope_mode": "balanced",  # strict | balanced | relaxed
+    "off_topic_action": "deflect",  # deflect | ignore
+    "off_topic_cooldown_sec": 45,
+    "off_topic_templates": [
+        "Dạ cảm ơn {call_name} đã ghé chơi với em nha. Hôm nay em tập trung lên deal {product_name} đang giảm sâu ở mã số {cart_index}, mình xem giỏ hàng ủng hộ em nhé.",
+        "Hihi cảm ơn {call_name} đã trò chuyện cho vui phòng live ạ. Mình có thắc mắc gì về {product_name} cứ bình luận bên dưới để em tư vấn chi tiết nha.",
+        "Dạ em xin phép tập trung hỗ trợ anh chị săn deal hôm nay nhé {call_name}. Mã số {cart_index} đang có voucher rất hời, mình bấm giỏ hàng xem thử đi ạ.",
+    ],
+    "ai_identity_reply": "Dạ em là trợ lý bán hàng AI của {shop_name}, luôn trực để hỗ trợ anh chị xem thông tin và săn deal {product_name} ở giỏ hàng ạ. Nếu cần nhân viên hỗ trợ đơn hàng riêng, mình nhắn tin trực tiếp cho shop nhé.",
+    "complaint_reply": "Dạ em rất xin lỗi về trải nghiệm này của {call_name} ạ. Mình vui lòng nhắn trực tiếp vào hộp thư của shop kèm mã đơn và video mở kiện để đội ngũ chăm sóc khách hàng kiểm tra và hỗ trợ đổi trả ngay nhé.",
+    "contact_redirect_reply": "Dạ để đảm bảo quyền lợi đổi trả và hưởng trọn voucher freeship, {call_name} vui lòng đặt trực tiếp trong giỏ hàng TikTok Shop mã số {cart_index} giúp em nhé.",
+    "extra_domain_keywords": "",
+    "custom_off_topic_keywords": "",
+    "user_cooldown_sec": 15,
+    "max_llm_calls_per_min": 12,
+    "max_session_cost_usd": 0.50,
+    "comments_muted": False,
+    "moderation_mode": False,
+    "auto_rotate_products": False,
+    "auto_rotate_min": 15,
+    "kb_top_k": 3,
+    "quick_replies": [
+        {"id": "qr1", "label": "Bấm giỏ hàng", "text": "Cả nhà ơi ai ưng rồi bấm ngay biểu tượng giỏ hàng màu cam góc trái màn hình để áp voucher và đặt sớm nhé!"},
+        {"id": "qr2", "label": "Cảm ơn thả tim", "text": "Em cảm ơn cả nhà đã thả tim và chia sẻ phiên live nha, yêu mọi người rất nhiều ạ!"},
+        {"id": "qr3", "label": "Sắp hết voucher", "text": "Số lượng voucher trợ giá trên phiên live còn ít lắm anh chị ơi, mình nhanh tay chốt trước khi hết mã nhé!"},
+        {"id": "qr4", "label": "Chờ em 1 chút", "text": "Anh chị chờ em một chút xíu em đọc tiếp các bình luận bên dưới ngay ạ, ai cần hỏi gì cứ nhắn nhé!"},
+        {"id": "qr5", "label": "Ghi nhận đơn", "text": "Dạ em thấy đơn của anh chị rồi ạ, bên em sẽ đóng gói cẩn thận và gửi đi sớm nhất có thể nha!"},
+        {"id": "qr6", "label": "Hẹn gặp lại", "text": "Em sắp kết thúc phiên live này rồi, cảm ơn cả nhà đã đồng hành và hẹn gặp lại anh chị ở phiên live tiếp theo nhé!"},
+    ],
     "tiktok_mode": "simulator",  # simulator | tiktok_live
     "tiktok_username": os.getenv("TIKTOK_USERNAME", ""),
     "eulerstream_api_key": os.getenv("EULERSTREAM_API_KEY", ""),
@@ -285,4 +323,49 @@ SEED_BANNED_WORDS: list[tuple[str, str, str, str]] = [
     ("cam kết 100%", "replace", "chất lượng được nhiều khách tin dùng", "Khẳng định tuyệt đối"),
     ("rẻ nhất thị trường", "replace", "giá cực kỳ hời trên phiên live", "So sánh tuyệt đối"),
     ("tốt nhất thế giới", "replace", "chất lượng rất cao", "So sánh tuyệt đối"),
+]
+
+SEED_PERSONAS: list[dict[str, Any]] = [
+    {
+        "name": "Năng lượng Flash Sale",
+        "host_name": "Em Linh",
+        "style": "Nhiệt tình, năng lượng cao, nhấn mạnh ưu đãi voucher và sự tiện lợi, nói câu ngắn gọn bắt tai như MC livestream TikTok chuyên nghiệp, xưng em gọi anh chị hoặc cả nhà.",
+        "is_active": 1,
+    },
+    {
+        "name": "Tư vấn nhẹ nhàng (Gia đình)",
+        "host_name": "Em Thảo",
+        "style": "Ấm áp, gần gũi, chân thành như người nhà chia sẻ kinh nghiệm mua sắm, ưu tiên giải thích độ an toàn và tiết kiệm cho mẹ bỉm và gia đình, không thúc ép quá gắt.",
+        "is_active": 0,
+    },
+    {
+        "name": "Chuyên gia uy tín",
+        "host_name": "Minh Anh",
+        "style": "Lịch sự, rõ ràng, giải thích kỹ thành phần, thông số, quy cách và chính sách bảo hành một cách khách quan, tạo sự tin tưởng cho khách mua kỹ tính.",
+        "is_active": 0,
+    },
+]
+
+SEED_ANNOUNCEMENTS: list[dict[str, Any]] = [
+    {
+        "title": "Nhắc thả tim & follow",
+        "content": "Anh chị đang xem live nhớ bấm theo dõi kênh và thả tim giúp em để không bỏ lỡ những khung giờ săn deal hời nhất nhé.",
+        "interval_min": 10,
+        "priority": 2,
+        "enabled": 1,
+    },
+    {
+        "title": "Nhắc lưu voucher Freeship",
+        "content": "Mẹo nhỏ cho cả nhà nè: trước khi bấm mua hàng, mình nhớ vào giỏ hàng lưu hết mã miễn phí vận chuyển và mã giảm giá của TikTok Shop để được giá tốt nhất nha.",
+        "interval_min": 12,
+        "priority": 2,
+        "enabled": 1,
+    },
+    {
+        "title": "Nhắc chính sách đổi trả",
+        "content": "Cả nhà mua hàng trên kênh cứ yên tâm nhé, bên em luôn hỗ trợ đổi trả miễn phí mười lăm ngày nếu có lỗi từ nhà sản xuất hoặc thiếu hàng.",
+        "interval_min": 15,
+        "priority": 2,
+        "enabled": 0,
+    },
 ]

@@ -12,8 +12,10 @@ from typing import Any, Iterator
 from .config import (
     DB_PATH,
     DEFAULT_SETTINGS,
+    SEED_ANNOUNCEMENTS,
     SEED_BANNED_WORDS,
     SEED_FAQS,
+    SEED_PERSONAS,
     SEED_PRODUCT,
     SEED_PRONUNCIATIONS,
 )
@@ -136,8 +138,50 @@ class Database:
                     category TEXT NOT NULL,
                     message TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS personas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    host_name TEXT NOT NULL,
+                    style TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS announcements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    interval_min INTEGER DEFAULT 10,
+                    priority INTEGER DEFAULT 2,
+                    enabled INTEGER DEFAULT 1,
+                    last_fired_at REAL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS kb_docs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    filename TEXT DEFAULT '',
+                    content TEXT NOT NULL,
+                    chunk_count INTEGER DEFAULT 0,
+                    enabled INTEGER DEFAULT 1,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS blocked_users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nickname TEXT NOT NULL,
+                    norm_key TEXT NOT NULL UNIQUE,
+                    reason TEXT DEFAULT '',
+                    created_at REAL NOT NULL
+                );
                 """
             )
+            # Safe idempotent migration: add audio_file to script_blocks if missing
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(script_blocks)").fetchall()}
+            if "audio_file" not in cols:
+                conn.execute("ALTER TABLE script_blocks ADD COLUMN audio_file TEXT DEFAULT ''")
 
     def _seed_if_empty(self) -> None:
         now = time.time()
@@ -203,11 +247,30 @@ class Database:
             if not row:
                 conn.execute("INSERT INTO stats (id, data) VALUES (1, ?)", (json.dumps(self._empty_stats()),))
 
+            row = conn.execute("SELECT COUNT(*) AS c FROM personas").fetchone()
+            if row and row["c"] == 0:
+                for p in SEED_PERSONAS:
+                    conn.execute(
+                        "INSERT INTO personas (name, host_name, style, is_active, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (p["name"], p["host_name"], p["style"], p["is_active"], now),
+                    )
+
+            row = conn.execute("SELECT COUNT(*) AS c FROM announcements").fetchone()
+            if row and row["c"] == 0:
+                for a in SEED_ANNOUNCEMENTS:
+                    conn.execute(
+                        "INSERT INTO announcements (title, content, interval_min, priority, enabled, last_fired_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (a["title"], a["content"], a["interval_min"], a["priority"], a["enabled"], now),
+                    )
+
     @staticmethod
     def _empty_stats() -> dict[str, Any]:
         return {
             "comments_total": 0,
             "comments_t1_filtered": 0,
+            "comments_guard": 0,
+            "comments_off_topic": 0,
+            "comments_complaint": 0,
             "comments_t2_faq": 0,
             "comments_t3_llm": 0,
             "joins_greeted": 0,
@@ -511,14 +574,165 @@ class Database:
         with self._conn() as conn:
             conn.execute("DELETE FROM activity_logs")
 
+    # --- Personas ---
+    def list_personas(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM personas ORDER BY is_active DESC, id ASC").fetchall()]
+
+    def create_persona(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._conn() as conn:
+            if data.get("is_active"):
+                conn.execute("UPDATE personas SET is_active = 0")
+            cur = conn.execute(
+                "INSERT INTO personas (name, host_name, style, is_active, created_at) VALUES (?, ?, ?, ?, ?)",
+                (data["name"], data["host_name"], data["style"], int(data.get("is_active") or 0), time.time()),
+            )
+            p = dict(conn.execute("SELECT * FROM personas WHERE id = ?", (cur.lastrowid,)).fetchone())
+        if p["is_active"]:
+            self.update_settings({"host_name": p["host_name"], "host_persona": p["style"]})
+        return p
+
+    def update_persona(self, pid: int, data: dict[str, Any]) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            if not conn.execute("SELECT 1 FROM personas WHERE id = ?", (pid,)).fetchone():
+                return None
+            if data.get("is_active"):
+                conn.execute("UPDATE personas SET is_active = 0")
+            conn.execute(
+                "UPDATE personas SET name=?, host_name=?, style=?, is_active=? WHERE id=?",
+                (data["name"], data["host_name"], data["style"], int(data.get("is_active") or 0), pid),
+            )
+            p = dict(conn.execute("SELECT * FROM personas WHERE id = ?", (pid,)).fetchone())
+        if p["is_active"]:
+            self.update_settings({"host_name": p["host_name"], "host_persona": p["style"]})
+        return p
+
+    def activate_persona(self, pid: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            if not conn.execute("SELECT 1 FROM personas WHERE id = ?", (pid,)).fetchone():
+                return None
+            conn.execute("UPDATE personas SET is_active = 0")
+            conn.execute("UPDATE personas SET is_active = 1 WHERE id = ?", (pid,))
+            p = dict(conn.execute("SELECT * FROM personas WHERE id = ?", (pid,)).fetchone())
+        self.update_settings({"host_name": p["host_name"], "host_persona": p["style"]})
+        return p
+
+    def delete_persona(self, pid: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("DELETE FROM personas WHERE id = ?", (pid,)).rowcount > 0
+
+    # --- Announcements ---
+    def list_announcements(self, enabled_only: bool = False) -> list[dict[str, Any]]:
+        q = "SELECT * FROM announcements" + (" WHERE enabled = 1" if enabled_only else "") + " ORDER BY id ASC"
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(q).fetchall()]
+
+    def create_announcement(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO announcements (title, content, interval_min, priority, enabled, last_fired_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (data["title"], data["content"], int(data.get("interval_min") or 10), int(data.get("priority") or 2), int(data.get("enabled", 1)), time.time()),
+            )
+            return dict(conn.execute("SELECT * FROM announcements WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def update_announcement(self, aid: int, data: dict[str, Any]) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            if not conn.execute("SELECT 1 FROM announcements WHERE id = ?", (aid,)).fetchone():
+                return None
+            conn.execute(
+                "UPDATE announcements SET title=?, content=?, interval_min=?, priority=?, enabled=? WHERE id=?",
+                (data["title"], data["content"], int(data.get("interval_min") or 10), int(data.get("priority") or 2), int(data.get("enabled", 1)), aid),
+            )
+            return dict(conn.execute("SELECT * FROM announcements WHERE id = ?", (aid,)).fetchone())
+
+    def mark_announcement_fired(self, aid: int, ts: float | None = None) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE announcements SET last_fired_at = ? WHERE id = ?", (ts or time.time(), aid))
+
+    def delete_announcement(self, aid: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("DELETE FROM announcements WHERE id = ?", (aid,)).rowcount > 0
+
+    # --- Knowledge Base (RAG docs) ---
+    def list_kb_docs(self, enabled_only: bool = False) -> list[dict[str, Any]]:
+        q = "SELECT * FROM kb_docs" + (" WHERE enabled = 1" if enabled_only else "") + " ORDER BY id DESC"
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(q).fetchall()]
+
+    def create_kb_doc(self, title: str, content: str, filename: str = "", enabled: int = 1) -> dict[str, Any]:
+        from .services.scope_guard import chunk_kb_text
+
+        n_chunks = len(chunk_kb_text(content))
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO kb_docs (title, filename, content, chunk_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (title, filename, content, n_chunks, int(enabled), time.time()),
+            )
+            return dict(conn.execute("SELECT * FROM kb_docs WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def update_kb_doc(self, did: int, title: str, content: str, enabled: int = 1) -> dict[str, Any] | None:
+        from .services.scope_guard import chunk_kb_text
+
+        n_chunks = len(chunk_kb_text(content))
+        with self._conn() as conn:
+            if not conn.execute("SELECT 1 FROM kb_docs WHERE id = ?", (did,)).fetchone():
+                return None
+            conn.execute(
+                "UPDATE kb_docs SET title=?, content=?, chunk_count=?, enabled=? WHERE id=?",
+                (title, content, n_chunks, int(enabled), did),
+            )
+            return dict(conn.execute("SELECT * FROM kb_docs WHERE id = ?", (did,)).fetchone())
+
+    def delete_kb_doc(self, did: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("DELETE FROM kb_docs WHERE id = ?", (did,)).rowcount > 0
+
+    # --- Blocked Users ---
+    def list_blocked_users(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM blocked_users ORDER BY id DESC").fetchall()]
+
+    def is_user_blocked(self, nickname: str) -> bool:
+        from .services.text_pipeline import sanitize_nickname, strip_diacritics
+
+        key = strip_diacritics(sanitize_nickname(nickname)).lower().strip()
+        raw_key = strip_diacritics((nickname or "")).lower().strip()
+        with self._conn() as conn:
+            r = conn.execute(
+                "SELECT 1 FROM blocked_users WHERE norm_key = ? OR norm_key = ? LIMIT 1", (key, raw_key)
+            ).fetchone()
+            return r is not None
+
+    def block_user(self, nickname: str, reason: str = "") -> dict[str, Any]:
+        from .services.text_pipeline import sanitize_nickname, strip_diacritics
+
+        clean = sanitize_nickname(nickname)
+        key = strip_diacritics(clean if clean != "anh chị" else nickname).lower().strip()
+        if not key:
+            raise ValueError("Tên người dùng không hợp lệ.")
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO blocked_users (nickname, norm_key, reason, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(norm_key) DO UPDATE SET reason=excluded.reason
+                """,
+                (clean if clean != "anh chị" else nickname.strip(), key, reason, time.time()),
+            )
+            return dict(conn.execute("SELECT * FROM blocked_users WHERE norm_key = ?", (key,)).fetchone())
+
+    def unblock_user(self, uid: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("DELETE FROM blocked_users WHERE id = ?", (uid,)).rowcount > 0
+
     # --- Export / Import ---
     def export_snapshot(self, include_secrets: bool = False) -> dict[str, Any]:
         settings = self.get_settings()
         if not include_secrets:
-            for secret_k in ("llm_api_key", "tts_api_key", "obs_password", "eulerstream_api_key"):
+            for secret_k in ("llm_api_key", "tts_api_key", "obs_password", "eulerstream_api_key", "livetalking_api_key"):
                 settings[secret_k] = ""
         return {
-            "version": 1,
+            "version": 2,
             "exported_at": time.time(),
             "settings": settings,
             "products": self.list_products(),
@@ -526,6 +740,10 @@ class Database:
             "faqs": self.list_faqs(),
             "pronunciations": self.list_pronunciations(),
             "banned_words": self.list_banned_words(),
+            "personas": self.list_personas(),
+            "announcements": self.list_announcements(),
+            "kb_docs": self.list_kb_docs(),
+            "blocked_users": self.list_blocked_users(),
         }
 
     def import_snapshot(self, snap: dict[str, Any]) -> None:
@@ -534,7 +752,7 @@ class Database:
             # Keep existing local secrets if incoming secret is empty
             cur_s = self.get_settings()
             incoming = copy.deepcopy(snap["settings"])
-            for secret_k in ("llm_api_key", "tts_api_key", "obs_password", "eulerstream_api_key"):
+            for secret_k in ("llm_api_key", "tts_api_key", "obs_password", "eulerstream_api_key", "livetalking_api_key"):
                 if not incoming.get(secret_k) and cur_s.get(secret_k):
                     incoming[secret_k] = cur_s[secret_k]
             self.update_settings(incoming)
@@ -564,14 +782,15 @@ class Database:
                         continue
                     conn.execute(
                         """
-                        INSERT INTO script_blocks (product_id, category, title, content, sort_order, enabled, angle, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO script_blocks (product_id, category, title, content, audio_file, sort_order, enabled, angle, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             new_pid,
                             b.get("category", "Giới thiệu"),
                             b.get("title", ""),
                             b.get("content", ""),
+                            b.get("audio_file", ""),
                             int(b.get("sort_order", 0)),
                             int(b.get("enabled", 1)),
                             b.get("angle", "tổng quan"),
@@ -627,3 +846,36 @@ class Database:
                             int(r.get("enabled", 1)),
                         ),
                     )
+
+            if isinstance(snap.get("personas"), list):
+                conn.execute("DELETE FROM personas")
+                for p in snap["personas"]:
+                    conn.execute(
+                        "INSERT INTO personas (name, host_name, style, is_active, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (p.get("name", ""), p.get("host_name", ""), p.get("style", ""), int(p.get("is_active", 0)), now),
+                    )
+
+            if isinstance(snap.get("announcements"), list):
+                conn.execute("DELETE FROM announcements")
+                for a in snap["announcements"]:
+                    conn.execute(
+                        "INSERT INTO announcements (title, content, interval_min, priority, enabled, last_fired_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (a.get("title", ""), a.get("content", ""), int(a.get("interval_min", 10)), int(a.get("priority", 2)), int(a.get("enabled", 1)), now),
+                    )
+
+            if isinstance(snap.get("kb_docs"), list):
+                conn.execute("DELETE FROM kb_docs")
+                for d in snap["kb_docs"]:
+                    conn.execute(
+                        "INSERT INTO kb_docs (title, filename, content, chunk_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (d.get("title", ""), d.get("filename", ""), d.get("content", ""), int(d.get("chunk_count", 0)), int(d.get("enabled", 1)), now),
+                    )
+
+            if isinstance(snap.get("blocked_users"), list):
+                conn.execute("DELETE FROM blocked_users")
+                for u in snap["blocked_users"]:
+                    if u.get("norm_key"):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO blocked_users (nickname, norm_key, reason, created_at) VALUES (?, ?, ?, ?)",
+                            (u.get("nickname", ""), u["norm_key"], u.get("reason", ""), now),
+                        )

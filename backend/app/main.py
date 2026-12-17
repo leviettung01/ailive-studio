@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import (
+    AUDIO_SCRIPTS_DIR,
     CACHE_DIR,
     FRONTEND_DIST,
     LLM_PRESETS,
@@ -22,7 +23,9 @@ from .config import (
 )
 from .database import Database
 from .models import (
+    AnnouncementIn,
     BannedWordIn,
+    BlockedUserIn,
     ChunkDoneRequest,
     ConvertMediaRequest,
     CountdownAction,
@@ -30,15 +33,21 @@ from .models import (
     FaqIn,
     GenerateScriptsRequest,
     ImportSnapshotRequest,
+    KbDocIn,
+    KbSearchRequest,
+    LiveTalkingActionRequest,
     LiveTalkingOfferRequest,
+    LiveTalkingRecordRequest,
     LiveTalkingSessionRequest,
     ManualReplyRequest,
+    ModerateCommentRequest,
     ObsConnectRequest,
     ObsSceneSwitchRequest,
     ObsSetupSceneRequest,
     ObsSourceToggleRequest,
     ObsToggleRequest,
     OverlayPatch,
+    PersonaIn,
     ProductIn,
     PronunciationIn,
     ScriptBlockIn,
@@ -59,12 +68,14 @@ from .services.llm_client import (
 from .services.media_service import (
     convert_video_for_rtx3060,
     extract_voice_sample,
+    list_audio_scripts,
     list_media,
     list_music,
     list_voices,
     probe_video,
     safe_filename,
 )
+from .services.scope_guard import search_kb
 from .services.system_info import get_system_health
 from .services.text_pipeline import (
     apply_banned_words,
@@ -73,20 +84,30 @@ from .services.text_pipeline import (
 )
 from .services.tts_service import cleanup_audio_cache, synthesize_speech
 
+from .services.mcp_bridge import router as mcp_router, studio_server
+
 db = Database()
 engine = LiveEngine(db)
+async def mcp_app(scope, receive, send):
+    await app.state.mcp_http(scope, receive, send)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.add_log("INFO", "SYSTEM", "AILive Studio backend đã khởi động.")
-    yield
+    mcp_server = studio_server(engine)
+    _.state.mcp_http = mcp_server.streamable_http_app()
+    async with mcp_server.session_manager.run():
+        yield
     await engine.stop()
     await engine.tiktok.disconnect()
     await engine.obs.disconnect()
 
 
 app = FastAPI(title="AILive Studio API", version="1.0.0", lifespan=lifespan)
+
+app.include_router(mcp_router)
+app.mount("/mcp", mcp_app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -99,6 +120,7 @@ app.add_middleware(
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 app.mount("/voices", StaticFiles(directory=str(VOICES_DIR)), name="voices")
 app.mount("/music", StaticFiles(directory=str(MUSIC_DIR)), name="music")
+app.mount("/audio-scripts", StaticFiles(directory=str(AUDIO_SCRIPTS_DIR)), name="audio-scripts")
 app.mount("/audio-cache", StaticFiles(directory=str(CACHE_DIR)), name="audio-cache")
 
 
@@ -133,6 +155,10 @@ def api_bootstrap() -> dict[str, Any]:
         "faqs": db.list_faqs(),
         "pronunciations": db.list_pronunciations(),
         "banned_words": db.list_banned_words(),
+        "personas": db.list_personas(),
+        "announcements": db.list_announcements(),
+        "kb_docs": db.list_kb_docs(),
+        "blocked_users": db.list_blocked_users(),
         "comments": engine.comment_feed[:80],
         "logs": db.list_logs(100),
         "system": get_system_health(),
@@ -148,6 +174,7 @@ def api_get_settings() -> dict[str, Any]:
 @app.patch("/api/settings")
 async def api_patch_settings(body: SettingsPatch) -> dict[str, Any]:
     updated = db.update_settings(body.values)
+    engine.livetalking.api_key = str(updated.get("livetalking_api_key") or "")
     await engine.broadcast_state()
     return updated
 
@@ -305,7 +332,7 @@ def api_create_script(body: ScriptBlockIn) -> dict[str, Any]:
 
 @app.put("/api/scripts/{sid}")
 def api_update_script(sid: int, body: dict[str, Any]) -> dict[str, Any]:
-    allowed = {k: v for k, v in body.items() if k in ("category", "title", "content", "sort_order", "enabled", "angle")}
+    allowed = {k: v for k, v in body.items() if k in ("category", "title", "content", "audio_file", "sort_order", "enabled", "angle")}
     updated = db.update_script(sid, allowed)
     if not updated:
         raise HTTPException(404, "Không tìm thấy đoạn kịch bản.")
@@ -550,13 +577,24 @@ async def api_llm_test() -> dict[str, Any]:
 # --- Media / Voice / Music ---
 @app.get("/api/media")
 async def api_list_media() -> dict[str, Any]:
-    return {"videos": await list_media(), "voices": list_voices(), "music": list_music()}
+    return {
+        "videos": await list_media(),
+        "voices": list_voices(),
+        "music": list_music(),
+        "audio_scripts": list_audio_scripts(),
+    }
 
 
 @app.post("/api/media/upload")
 async def api_upload_media(kind: str = Query(default="video"), file: UploadFile = File(...)) -> dict[str, Any]:
     name = safe_filename(file.filename or "upload.bin")
-    folder = {"video": MEDIA_DIR, "voice": VOICES_DIR, "music": MUSIC_DIR}.get(kind, MEDIA_DIR)
+    folder_map = {
+        "video": (MEDIA_DIR, "media"),
+        "voice": (VOICES_DIR, "voices"),
+        "music": (MUSIC_DIR, "music"),
+        "audio_script": (AUDIO_SCRIPTS_DIR, "audio-scripts"),
+    }
+    folder, url_prefix = folder_map.get(kind, (MEDIA_DIR, "media"))
     dst = folder / name
     with dst.open("wb") as out:
         while True:
@@ -567,7 +605,7 @@ async def api_upload_media(kind: str = Query(default="video"), file: UploadFile 
     await engine.log("INFO", "MEDIA", f"Đã tải lên ({kind}): {name}")
     if kind == "video":
         return await probe_video(dst)
-    return {"filename": name, "url": f"/{folder.name}/{name}"}
+    return {"filename": name, "url": f"/{url_prefix}/{name}"}
 
 
 @app.post("/api/media/convert")
@@ -592,7 +630,7 @@ async def api_extract_voice(body: ExtractVoiceRequest) -> dict[str, Any]:
 
 @app.delete("/api/media/{kind}/{filename}")
 def api_delete_media(kind: str, filename: str) -> dict[str, Any]:
-    folder = {"video": MEDIA_DIR, "voice": VOICES_DIR, "music": MUSIC_DIR}.get(kind)
+    folder = {"video": MEDIA_DIR, "voice": VOICES_DIR, "music": MUSIC_DIR, "audio_script": AUDIO_SCRIPTS_DIR}.get(kind)
     if not folder:
         raise HTTPException(400, "Loại file không hợp lệ.")
     target = folder / Path(filename).name
@@ -606,6 +644,7 @@ def api_delete_media(kind: str, filename: str) -> dict[str, Any]:
 @app.get("/api/livetalking/health")
 async def api_lt_health() -> dict[str, Any]:
     s = db.get_settings()
+    engine.livetalking.api_key = str(s.get("livetalking_api_key") or "")
     res = await engine.livetalking.check_health(s["livetalking_url"])
     await engine.broadcast_state()
     return res
@@ -613,7 +652,10 @@ async def api_lt_health() -> dict[str, Any]:
 
 @app.post("/api/livetalking/offer")
 async def api_lt_offer(body: LiveTalkingOfferRequest) -> dict[str, Any]:
+    if engine.livetalking.stage_ready:
+        raise HTTPException(409, "Đã có đầu ra LiveTalking")
     s = db.get_settings()
+    engine.livetalking.api_key = str(s.get("livetalking_api_key") or "")
     try:
         data = await engine.livetalking.proxy_offer(s["livetalking_url"], body.sdp, body.type)
         await engine.broadcast_state()
@@ -624,9 +666,203 @@ async def api_lt_offer(body: LiveTalkingOfferRequest) -> dict[str, Any]:
 
 @app.post("/api/livetalking/session")
 async def api_lt_session(body: LiveTalkingSessionRequest) -> dict[str, Any]:
-    engine.livetalking.set_session(body.sessionid)
+    if not engine.livetalking.claim(body.sessionid):
+        raise HTTPException(409, "Phiên phát đang được sử dụng hoặc đã hết hạn")
+    async def refresh_expiry():
+        await asyncio.sleep(9.1)
+        if not engine.livetalking.stage_ready:
+            await engine.broadcast_state()
+
+    asyncio.create_task(refresh_expiry())
     await engine.broadcast_state()
     return {"ok": True, "sessionid": engine.livetalking.sessionid}
+
+
+@app.post("/api/livetalking/action")
+async def api_lt_action(body: LiveTalkingActionRequest) -> dict[str, Any]:
+    s = db.get_settings()
+    engine.livetalking.api_key = str(s.get("livetalking_api_key") or "")
+    if not engine.livetalking.stage_ready:
+        raise HTTPException(409, "Chưa có phiên phát LiveTalking đang hoạt động (mở /stage trong OBS trước).")
+    try:
+        data = await engine.livetalking.set_audiotype(s["livetalking_url"], body.audiotype, body.reinit)
+        await engine.log("INFO", "LIVETALKING", f"Đã chuyển hành động avatar sang audiotype={body.audiotype}")
+        await engine.broadcast_state()
+        return {"ok": True, "audiotype": body.audiotype, "data": data}
+    except Exception as e:
+        raise HTTPException(400, f"Lỗi đổi hành động LiveTalking: {e}") from e
+
+
+@app.post("/api/livetalking/record")
+async def api_lt_record(body: LiveTalkingRecordRequest) -> dict[str, Any]:
+    s = db.get_settings()
+    engine.livetalking.api_key = str(s.get("livetalking_api_key") or "")
+    if not engine.livetalking.stage_ready:
+        raise HTTPException(409, "Chưa có phiên phát LiveTalking đang hoạt động.")
+    try:
+        data = await engine.livetalking.record(s["livetalking_url"], body.start)
+        await engine.log("INFO", "LIVETALKING", "Bắt đầu quay clip trên server LiveTalking." if body.start else "Đã dừng quay clip (data/record_lasted.mp4).")
+        await engine.broadcast_state()
+        return {"ok": True, "recording": body.start, "data": data}
+    except Exception as e:
+        raise HTTPException(400, f"Lỗi ghi hình LiveTalking: {e}") from e
+
+
+# --- Comment Moderation & Blocked Users ---
+@app.post("/api/comments/{entry_id}/moderate")
+async def api_moderate_comment(entry_id: str, body: ModerateCommentRequest) -> dict[str, Any]:
+    upd = await engine.moderate_comment(entry_id, body.action)
+    if not upd:
+        raise HTTPException(404, "Bình luận không còn ở trạng thái chờ duyệt.")
+    return upd
+
+
+@app.get("/api/blocked-users")
+def api_list_blocked_users() -> list[dict[str, Any]]:
+    return db.list_blocked_users()
+
+
+@app.post("/api/blocked-users")
+async def api_block_user(body: BlockedUserIn) -> dict[str, Any]:
+    try:
+        u = db.block_user(body.nickname, body.reason)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    await engine.log("INFO", "GUARD", f"Đã chặn nick @{u['nickname']} ({body.reason or 'thủ công'})")
+    return u
+
+
+@app.delete("/api/blocked-users/{uid}")
+def api_unblock_user(uid: int) -> dict[str, Any]:
+    if not db.unblock_user(uid):
+        raise HTTPException(404, "Không tìm thấy người dùng bị chặn.")
+    return {"ok": True}
+
+
+# --- Personas ---
+@app.get("/api/personas")
+def api_list_personas() -> list[dict[str, Any]]:
+    return db.list_personas()
+
+
+@app.post("/api/personas")
+async def api_create_persona(body: PersonaIn) -> dict[str, Any]:
+    p = db.create_persona(body.model_dump())
+    await engine.broadcast_state()
+    return p
+
+
+@app.put("/api/personas/{pid}")
+async def api_update_persona(pid: int, body: PersonaIn) -> dict[str, Any]:
+    p = db.update_persona(pid, body.model_dump())
+    if not p:
+        raise HTTPException(404, "Không tìm thấy hồ sơ MC.")
+    await engine.broadcast_state()
+    return p
+
+
+@app.post("/api/personas/{pid}/activate")
+async def api_activate_persona(pid: int) -> dict[str, Any]:
+    p = db.activate_persona(pid)
+    if not p:
+        raise HTTPException(404, "Không tìm thấy hồ sơ MC.")
+    await engine.log("INFO", "SYSTEM", f"Đã đổi hồ sơ MC sang: {p['name']} ({p['host_name']})")
+    await engine.broadcast_state()
+    return p
+
+
+@app.delete("/api/personas/{pid}")
+def api_delete_persona(pid: int) -> dict[str, Any]:
+    if not db.delete_persona(pid):
+        raise HTTPException(404, "Không tìm thấy hồ sơ MC.")
+    return {"ok": True}
+
+
+# --- Scheduled Announcements ---
+@app.get("/api/announcements")
+def api_list_announcements() -> list[dict[str, Any]]:
+    return db.list_announcements()
+
+
+@app.post("/api/announcements")
+def api_create_announcement(body: AnnouncementIn) -> dict[str, Any]:
+    return db.create_announcement(body.model_dump())
+
+
+@app.put("/api/announcements/{aid}")
+def api_update_announcement(aid: int, body: AnnouncementIn) -> dict[str, Any]:
+    a = db.update_announcement(aid, body.model_dump())
+    if not a:
+        raise HTTPException(404, "Không tìm thấy câu nhắc.")
+    return a
+
+
+@app.post("/api/announcements/{aid}/fire")
+async def api_fire_announcement(aid: int) -> dict[str, Any]:
+    items = [a for a in db.list_announcements() if a["id"] == aid]
+    if not items:
+        raise HTTPException(404, "Không tìm thấy câu nhắc.")
+    ann = items[0]
+    db.mark_announcement_fired(aid)
+    engine.enqueue_text(ann["content"], priority=int(ann.get("priority") or 2), source="announce", label=f"Nhắc • {ann['title']}")
+    await engine.broadcast_state()
+    return {"ok": True}
+
+
+@app.delete("/api/announcements/{aid}")
+def api_delete_announcement(aid: int) -> dict[str, Any]:
+    if not db.delete_announcement(aid):
+        raise HTTPException(404, "Không tìm thấy câu nhắc.")
+    return {"ok": True}
+
+
+# --- Knowledge Base (RAG) ---
+@app.get("/api/kb")
+def api_list_kb() -> list[dict[str, Any]]:
+    return db.list_kb_docs()
+
+
+@app.post("/api/kb")
+def api_create_kb(body: KbDocIn) -> dict[str, Any]:
+    return db.create_kb_doc(body.title.strip(), body.content, enabled=body.enabled)
+
+
+@app.post("/api/kb/upload")
+async def api_upload_kb(file: UploadFile = File(...), title: str = Query(default="")) -> dict[str, Any]:
+    raw = await file.read()
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(400, "File tài liệu tối đa 2 MB (.txt, .md, .csv).")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1", errors="ignore")
+    fname = safe_filename(file.filename or "doc.txt")
+    doc_title = title.strip() or Path(fname).stem
+    doc = db.create_kb_doc(doc_title, text, filename=fname, enabled=1)
+    await engine.log("INFO", "KB", f"Đã nạp tài liệu Kho tri thức: {doc['title']} ({doc['chunk_count']} đoạn)")
+    return doc
+
+
+@app.put("/api/kb/{did}")
+def api_update_kb(did: int, body: KbDocIn) -> dict[str, Any]:
+    d = db.update_kb_doc(did, body.title.strip(), body.content, enabled=body.enabled)
+    if not d:
+        raise HTTPException(404, "Không tìm thấy tài liệu.")
+    return d
+
+
+@app.delete("/api/kb/{did}")
+def api_delete_kb(did: int) -> dict[str, Any]:
+    if not db.delete_kb_doc(did):
+        raise HTTPException(404, "Không tìm thấy tài liệu.")
+    return {"ok": True}
+
+
+@app.post("/api/kb/search")
+def api_search_kb(body: KbSearchRequest) -> dict[str, Any]:
+    docs = db.list_kb_docs(enabled_only=True)
+    hits = search_kb(body.query, docs, top_k=body.top_k, min_score=0.05)
+    return {"query": body.query, "hits": hits}
 
 
 # --- OBS Studio WebSocket v5 ---
