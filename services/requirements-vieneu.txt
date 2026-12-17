@@ -1,0 +1,6 @@
+# VieNeu-TTS v3 Turbo local microservice (cai tren may RTX 3060 / WSL2 hoac CPU)
+vieneu
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+numpy>=1.26.0

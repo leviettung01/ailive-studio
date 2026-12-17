@@ -1,0 +1,2 @@
+# Optional: chi cai khi muon lay comment TikTok Live truc tiep (co the cai bang pip)
+TikTokLive>=6.3.0

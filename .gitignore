@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+backend/.venv/
+services/.venv/
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Runtime data & secrets
+.env
+data/ailive.db
+data/ailive.db-journal
+data/ailive.db-wal
+data/ailive.db-shm
+data/media/*
+!data/media/.gitkeep
+data/voices/*
+!data/voices/.gitkeep
+data/music/*
+!data/music/.gitkeep
+data/cache/*
+!data/cache/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+
+# External cloned repos (installed via setup scripts on GPU PC)
+external/
+LiveTalking/
+Ultralight-Digital-Human/
+VieNeu-TTS/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
